@@ -1,0 +1,61 @@
+diff --git a/NightscoutService/NightscoutServiceKit/Extensions/StoredDosingDecision.swift b/NightscoutService/NightscoutServiceKit/Extensions/StoredDosingDecision.swift
+index ab222cf..e3d6639 100644
+--- a/NightscoutService/NightscoutServiceKit/Extensions/StoredDosingDecision.swift
++++ b/NightscoutService/NightscoutServiceKit/Extensions/StoredDosingDecision.swift
+@@ -162,7 +162,7 @@ extension StoredDosingDecision {
+         return UploaderStatus(name: uploaderDevice.name, timestamp: date, battery: battery, isCharging: isCharging, timeZone: controllerTimeZone.identifier)
+     }
+     
+-    func deviceStatus(automaticDoseDecision: StoredDosingDecision?) -> DeviceStatus {
++    func deviceStatus(automaticDoseDecision: StoredDosingDecision?, radioBattery: Int?) -> DeviceStatus {
+         return DeviceStatus(device: "loop://\(UIDevice.current.name)",
+             timestamp: date,
+             pumpStatus: pumpStatus,
+@@ -179,6 +179,7 @@ extension StoredDosingDecision {
+                                    enacted: automaticDoseDecision?.loopStatusEnacted,
+                                    failureReason: automaticDoseDecision?.loopStatusFailureReason,
+                                    failureCode: automaticDoseDecision?.errors.first?.id,
++                                   testingDetails: radioBattery.map { ["radioBattery": $0] },
+                                    algorithmExperiments: (automaticDoseDecision?.algorithmExperiments ?? algorithmExperiments)?.map { $0.jsonObject },
+                                    build: loopStatusBuild),
+             overrideStatus: overrideStatus)
+diff --git a/NightscoutService/NightscoutServiceKit/NightscoutService.swift b/NightscoutService/NightscoutServiceKit/NightscoutService.swift
+index 07447a6..200a2de 100644
+--- a/NightscoutService/NightscoutServiceKit/NightscoutService.swift
++++ b/NightscoutService/NightscoutServiceKit/NightscoutService.swift
+@@ -69,6 +69,26 @@ public final class NightscoutService: Service {
+ 
+     private let log = OSLog(category: "NightscoutService")
+ 
++    /// The last battery percentage read from an OrangeLink or EmaLink, and when it was read.
++    /// RileyLinkBLEKit posts it; its names are spelled out here because this framework doesn't link RileyLinkBLEKit.
++    private let lastRadioBattery: Locked<(percent: Int, date: Date)?> = {
++        let last = Locked<(percent: Int, date: Date)?>(nil)
++        NotificationCenter.default.addObserver(forName: Notification.Name("com.rileylink.RileyLinkBLEKit.BatteryLevelUpdated"), object: nil, queue: nil) { note in
++            if let percent = note.userInfo?["com.rileylink.RileyLinkBLEKit.RileyLinkDevice.BatteryLevel"] as? Int {
++                last.value = (percent, Date())
++            }
++        }
++        return last
++    }()
++
++    /// nil when there is no recent reading, such as when the radio is out of range
++    private var radioBattery: Int? {
++        guard let last = lastRadioBattery.value, last.date > Date().addingTimeInterval(.minutes(-15)) else {
++            return nil
++        }
++        return last.percent
++    }
++
+     public init() {
+         self.isOnboarded = false
+         self.lockedObjectIdCache = Locked(ObjectIdCache())
+@@ -301,7 +321,7 @@ extension NightscoutService: RemoteDataService {
+         }
+ 
+         let statuses = uploadPairs.map { (decision, automaticDoseDecision) in
+-            return decision.deviceStatus(automaticDoseDecision: automaticDoseDecision)
++            return decision.deviceStatus(automaticDoseDecision: automaticDoseDecision, radioBattery: radioBattery)
+         }
+ 
+         guard statuses.count > 0 else {
